@@ -1,0 +1,19 @@
+[package]
+name = "tsl-onetensor-py"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "tsl_onetensor_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+numpy = "0.27"
+pyo3 = { version = "0.27.1", features = ["extension-module"] }
+tsl_onetensor = { path = "../", features = [] }
+rand = "0.8.5"
+serde_json = "1.0"
+bincode = "1.3"
+
+[features]
+use-rayon = ["tsl_onetensor/use-rayon"]

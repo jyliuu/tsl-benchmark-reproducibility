@@ -1,0 +1,18 @@
+[project]
+name = "tsl-onetensor"
+version = "0.1.0"
+dependencies = [
+    "numpy",
+    "scikit-learn>=1.0.0"
+]
+
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[tool.maturin]
+manifest-path = "tsl-onetensor-py/Cargo.toml"
+python-source = "tsl-onetensor-py/python"
+module-name = "tsl_onetensor._tsl_onetensor"
+features = ["use-rayon", "pyo3/extension-module"]
+auditwheel = "skip"
