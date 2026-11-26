@@ -1,0 +1,9 @@
+{
+  "n_estimators": {"type": "int", "low": 100, "high": 999},
+  "max_depth": {"type": "int", "low": 5, "high": 19},
+  "min_samples_split": {"type": "int", "low": 2, "high": 19},
+  "min_samples_leaf": {"type": "int", "low": 1, "high": 9},
+  "max_features": {"type": "float", "low": 0.3, "high": 0.8},
+  "random_state": {"type": "fixed", "value": 42, "in_study": false},
+  "n_jobs": {"type": "fixed", "value": -1, "in_study": false}
+}

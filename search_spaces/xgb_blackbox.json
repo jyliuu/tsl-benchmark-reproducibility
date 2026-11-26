@@ -1,0 +1,14 @@
+{
+  "n_estimators": {"type": "int", "low": 100, "high": 999},
+  "learning_rate": {"type": "float", "low": 0.01, "high": 0.3},
+  "max_depth": {"type": "int", "low": 3, "high": 9},
+  "subsample": {"type": "float", "low": 0.5, "high": 1.0},
+  "colsample_bylevel": {"type": "float", "low": 0.5, "high": 1.0},
+  "gamma": {"type": "loguniform", "low": 0.001, "high": 5.0},
+  "reg_alpha": {"type": "loguniform", "low": 0.001, "high": 10.0},
+  "reg_lambda": {"type": "float", "low": 0.0, "high": 10.0},
+  "objective": {"type": "fixed", "value": "reg:squarederror", "in_study": false},
+  "verbosity": {"type": "fixed", "value": 0, "in_study": false},
+  "random_state": {"type": "fixed", "value": 42, "in_study": false},
+  "n_jobs": {"type": "fixed", "value": 5, "in_study": false}
+}

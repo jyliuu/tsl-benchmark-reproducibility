@@ -2,8 +2,9 @@
 """
 Run a single (model, dataset, seed) job from a cluster config.
 
-Resolves ``config["runs"][run_id]`` and executes exactly that one outer trial
-via ``tune.run_seed``. Designed to be the body of a SLURM array task:
+Resolves ``config["runs"][run_id]`` and executes exactly that one
+(model, dataset, split seed) via ``tune.run_seed``, with the protocol described
+in ``tune.py``. Designed to be the body of a SLURM array task:
 
     python scripts/run_cluster_experiment.py \
         --config cluster_config.json \
@@ -27,7 +28,7 @@ import traceback
 from pathlib import Path
 
 # scripts/ is sys.path[0] when run directly, so this sibling import resolves.
-from tune import CATEGORY_DIR, load_task, run_seed
+from tune import MODELS, N_TRIALS, load_task, run_seed
 
 
 def main() -> None:
@@ -57,7 +58,7 @@ def main() -> None:
         sys.exit(1)
 
     r = runs[args.run_id]
-    n_trials = config.get("global_config", {}).get("n_trials", 200)
+    n_trials = config.get("global_config", {}).get("n_trials", N_TRIALS)
 
     args.results_root.mkdir(parents=True, exist_ok=True)
 
@@ -88,9 +89,9 @@ def main() -> None:
         # Place the ERROR file next to where the result would have gone, so it is
         # discoverable, falling back to the results root if the layout is unknown.
         try:
-            category, variant, model_class_name = CATEGORY_DIR[r["model"]]
-            err_dir = (args.results_root / category / variant
-                       / r["dataset_name"] / model_class_name)
+            m = MODELS[r["model"]]
+            err_dir = (args.results_root / m.group / m.variant
+                       / r["dataset_name"] / m.model_class)
         except Exception:
             err_dir = args.results_root
         err_dir.mkdir(parents=True, exist_ok=True)

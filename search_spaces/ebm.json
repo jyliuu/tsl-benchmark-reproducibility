@@ -1,0 +1,12 @@
+{
+  "learning_rate": {"type": "loguniform", "low": 0.005, "high": 0.05},
+  "max_bins": {"type": "int", "low": 64, "high": 256},
+  "min_samples_leaf": {"type": "int", "low": 10, "high": 200},
+  "max_rounds": {"type": "int", "low": 10, "high": 500},
+  "outer_bags": {"type": "int", "low": 4, "high": 20},
+  "smoothing_rounds": {"type": "int", "low": 0, "high": 500},
+  "interactions": {"type": "int", "low": 0, "high": 20},
+  "max_interaction_bins": {"type": "int", "low": 16, "high": 64},
+  "random_state": {"type": "fixed", "value": 42, "in_study": false},
+  "n_jobs": {"type": "fixed", "value": -2, "in_study": false}
+}

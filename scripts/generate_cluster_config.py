@@ -8,19 +8,19 @@ dataset under a single outer-split seed. A SLURM array job dispatches one task
 per entry (``$SLURM_ARRAY_TASK_ID`` indexes directly into ``runs``), so the
 whole benchmark — including repeated random splits — runs in parallel.
 
-Seeds are derived from the count: ``--n-outer-trials N`` produces seeds
-``range(N) = [0..N-1]`` for every (model, dataset) pair. Repeated splits let
-``regenerate_summary.py`` report ``mean ± SE`` across seeds.
+``--split-seeds`` lists the outer-split seeds for every (model, dataset) pair;
+the default, 42, is the single split of the recorded runs. Several seeds give
+repeated splits, which ``regenerate_summary.py`` reports as ``mean ± SE``.
 
 Usage:
 
     python scripts/generate_cluster_config.py \
         --models EBM XGB_bb \
         --task-ids 361617 361618 \
-        --n-outer-trials 5 \
+        --split-seeds 42 0 1 2 3 \
         --output cluster_config.json
 
-With no ``--models`` / ``--task-ids`` it enumerates every runnable model and
+With no ``--models`` / ``--task-ids`` it enumerates every model and
 every CTR 23 dataset.
 """
 
@@ -34,14 +34,14 @@ from pathlib import Path
 
 # All three scripts live in scripts/, which is sys.path[0] when this file is run
 # directly, so these sibling imports resolve without packaging.
-from tune import CATEGORY_DIR
+from tune import MODELS, N_TRIALS, SPLIT_SEED
 from regenerate_summary import CTR23_DATASETS
 
 
-def build_runs(models, datasets, n_outer_trials):
+def build_runs(models, datasets, split_seeds):
     """Enumerate product(models, datasets, seeds) into a flat, sorted run list."""
     runs = []
-    for ds, model, seed in product(datasets, models, range(n_outer_trials)):
+    for ds, model, seed in product(datasets, models, split_seeds):
         n, p = ds.get("n"), ds.get("p")
         n_times_p = n * p if (n and p) else None
         runs.append({
@@ -65,19 +65,18 @@ def main() -> None:
     here = Path(__file__).resolve().parent
     default_output = here.parent / "cluster_config.json"
 
-    all_models = sorted(CATEGORY_DIR)
+    all_models = sorted(MODELS)
     all_task_ids = [ds["task_id"] for ds in CTR23_DATASETS]
 
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--models", nargs="+", choices=all_models, default=all_models,
-                   help="Model keys to include (default: all runnable models).")
+                   help="Model keys to include (default: all models).")
     p.add_argument("--task-ids", nargs="+", type=int, default=all_task_ids,
                    help="OpenML task IDs to include (default: all CTR 23 datasets).")
-    p.add_argument("--n-outer-trials", type=int, default=1, metavar="N",
-                   help="Number of repeated 80/20 splits per (model, dataset); "
-                        "seeds are range(N) = [0..N-1]. Default 1.")
-    p.add_argument("--n-trials", type=int, default=200,
+    p.add_argument("--split-seeds", type=int, nargs="+", default=[SPLIT_SEED],
+                   help="Outer-split seeds per (model, dataset). Default: 42.")
+    p.add_argument("--n-trials", type=int, default=N_TRIALS,
                    help="Optuna HPO trials per run (inner search budget).")
     p.add_argument("--output", type=Path, default=default_output)
     args = p.parse_args()
@@ -89,14 +88,14 @@ def main() -> None:
         sys.exit(1)
     datasets = [by_task_id[tid] for tid in args.task_ids]
 
-    runs = build_runs(args.models, datasets, args.n_outer_trials)
+    runs = build_runs(args.models, datasets, args.split_seeds)
 
     config = {
         "metadata": {
             "total_runs": len(runs),
             "n_models": len(args.models),
             "n_datasets": len(datasets),
-            "n_outer_trials": args.n_outer_trials,
+            "split_seeds": args.split_seeds,
             "description": "Cluster config: one job per (model, dataset, seed).",
         },
         "global_config": {"n_trials": args.n_trials},
@@ -110,7 +109,7 @@ def main() -> None:
     print(f"Wrote {args.output}", file=sys.stderr)
     print(f"  total_runs = {len(runs)} "
           f"({len(args.models)} models x {len(datasets)} datasets x "
-          f"{args.n_outer_trials} seeds)", file=sys.stderr)
+          f"{len(args.split_seeds)} seeds)", file=sys.stderr)
 
 
 if __name__ == "__main__":

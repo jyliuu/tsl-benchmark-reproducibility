@@ -1,0 +1,13 @@
+{
+  "rank": {"type": "int", "low": 1, "high": 2},
+  "degree": {"type": "int", "low": 2, "high": 10},
+  "basis": {"type": "categorical", "choices": ["tent", "monomial"]},
+  "ridge": {"type": "loguniform", "low": 1e-12, "high": 0.01},
+  "smoothness": {"type": "loguniform", "low": 1e-10, "high": 10.0},
+  "max_sweeps": {"type": "int", "low": 10, "high": 100},
+  "tol": {"type": "loguniform", "low": 1e-10, "high": 0.0001},
+  "n_init": {"type": "int", "low": 1, "high": 5},
+  "refit_scales": {"type": "fixed", "value": true},
+  "fit_intercept": {"type": "categorical", "choices": [true, false]},
+  "penalty_kind": {"type": "categorical", "choices": ["degree", "degree2", "tent_level"], "optuna_name": "sepals_penalty_kind"}
+}

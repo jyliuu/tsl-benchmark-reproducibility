@@ -1,26 +1,23 @@
 #!/bin/bash
 # Local (no-SLURM) driver: sequentially tune every (model, dataset) cell of the
-# paper's full benchmark table. Resumes from any existing per-seed Optuna journal
-# logs in results/ (each tune.py invocation calls load_if_exists=True).
+# paper's full benchmark table (Table 11). Each tune.py invocation resumes from
+# its Optuna journal log in results/.
 #
-# For massive parallelism (one job per model x dataset x seed), use the cluster
-# scripts instead: scripts/generate_cluster_config.py + scripts/submit_cluster_jobs.sh.
+# For one job per (model, dataset, seed), use the cluster scripts:
+# scripts/generate_cluster_config.py + scripts/submit_cluster_jobs.sh.
 #
 # Usage:
-#   bash scripts/tune_all.sh
+#   bash scripts/tune_all.sh            # all 11 models x 27 datasets
+#   bash scripts/tune_all.sh XGB_bb     # one model across all 27 datasets
 #
-# Or to tune one model across all datasets:
-#   bash scripts/tune_all.sh XGB_bb
-#
-# Repeated random splits (mean +/- SE in the summary): set N_OUTER_TRIALS to the
-# number of outer 80/20 splits; seeds are 0..N-1. Default 1 (single split, seed 0).
-#   N_OUTER_TRIALS=5 bash scripts/tune_all.sh
+# SPLIT_SEEDS sets the outer 80/20 split seeds (space separated). The recorded
+# results use the single split seed 42.
+#   SPLIT_SEEDS="42 0 1 2 3" bash scripts/tune_all.sh
 
 set -e
 cd "$(dirname "$0")/.."
 
-# 27 CTR23 datasets used in the paper (sorted ascending by n*p, up to and
-# including kings_county, excluding Moneyball).
+# The 27 CTR 23 datasets of the paper: n * p <= 480,000, Moneyball excluded.
 TASK_IDS=(
   361618  # forest_fires
   361619  # student_performance_por
@@ -44,30 +41,25 @@ TASK_IDS=(
   361251  # grid_stability
   361260  # miami_housing
   361255  # california_housing
-  361272  # fifa
   361247  # naval_propulsion_plant
   361261  # cps88wages
   361269  # health_insurance
+  361241  # physiochemical_protein
   361266  # kings_county
 )
 
-# Note: TSL_1product (the TSLRegressorOneTensor ablation) is omitted; that
-# Python package is not publicly released at this time. Its precomputed
-# results are still in results/interpretable/tsl_1product/ and contribute to
-# the regenerated summary table.
-MODELS=(EBM LGBM_interp XGB_interp SepALS_r2 SepALS_r10 TSL_R2 TSL_R10 LGBM_bb RF_bb XGB_bb)
+MODELS=(EBM LGBM_interp XGB_interp SepALS_r2 SepALS_r10 TSL_1product TSL_R2 TSL_R10 LGBM_bb RF_bb XGB_bb)
 
-# Optional: filter to a single model passed as $1
 if [ $# -ge 1 ]; then
   MODELS=("$1")
 fi
 
-N_OUTER_TRIALS="${N_OUTER_TRIALS:-1}"
+read -r -a SEEDS <<< "${SPLIT_SEEDS:-42}"
 
 for model in "${MODELS[@]}"; do
   for tid in "${TASK_IDS[@]}"; do
-    echo "=== model=${model}  task_id=${tid}  n_outer_trials=${N_OUTER_TRIALS} ==="
+    echo "=== model=${model}  task_id=${tid}  split_seeds=${SEEDS[*]} ==="
     python scripts/tune.py --model "$model" --task-id "$tid" \
-      --n-outer-trials "$N_OUTER_TRIALS" || echo "  (failed, continuing)"
+      --split-seeds "${SEEDS[@]}" || echo "  (failed, continuing)"
   done
 done

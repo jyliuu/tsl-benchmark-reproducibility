@@ -1,23 +1,30 @@
 #!/usr/bin/env python3
 """
-Tune one (dataset, model) pair with the search space from the paper appendix.
+Tune one (model, dataset) cell of the benchmark.
 
 Usage:
 
-    python scripts/tune.py --model TSL_R2 --task-id 361234 --n-outer-trials 5
+    python scripts/tune.py --model TSL_R2 --task-id 361264          # socmob
+    python scripts/tune.py --model XGB_bb --task-id 361266 --split-seeds 42 0 1
 
-For each outer trial this writes a ``run_seed<seed>_<dataset>_<model>.json`` and
-an Optuna JournalStorage ``run...seed<seed>.log`` into the appropriate
-``results/`` subdirectory, in the exact layout consumed by
-``scripts/regenerate_summary.py``.
+Protocol of every recorded cell in ``results/`` (``--split-seeds 42``, the default):
 
-Protocol (matches paper appendix, with repeated random splits):
-  - Repeat the outer 80/20 split N times; split seeds are range(N) = [0..N-1]
-    (``--n-outer-trials N``; default N=1, i.e. one tuning session on seed 0)
-  - Per outer trial: an independent Optuna TPE study with 200 trials
-  - 10-fold CV on that split's train set (minimising MSE)
-  - Best config is refit on the full train split, evaluated once on that test
-  - Result files are never deleted, so interrupted runs resume per seed
+1. Load the OpenML task's dataset with its default target. Categorical and object
+   columns are target-encoded with ``category_encoders.TargetEncoder`` (default
+   settings); numeric and boolean columns pass through. Inputs with missing values
+   after encoding are rejected.
+2. One outer split: ``train_test_split(X, y, test_size=1.0 - 0.8, random_state=42)``.
+3. Optuna study, ``TPESampler(seed=42, multivariate=True, group=True)``, 200 trials,
+   minimising the mean squared error of 10-fold ``cross_val_score`` on the training
+   split (integer ``cv=10``, i.e. unshuffled ``KFold``; threading backend).
+   Parameters are suggested in the order of ``search_spaces/<name>.json``.
+4. The best trial's parameters are set on a fresh estimator, fitted once on the full
+   training split and scored once on the test split (RMSE).
+
+Each split seed writes ``run_seed<seed>_<dataset>_<ModelClass>.json`` and an Optuna
+JournalStorage log ``<dataset>_<ModelClass>_seed<seed>.log`` under
+``<results-root>/<group>/<variant>/<dataset>/<ModelClass>/``. Studies resume from
+their log; result files are never deleted.
 """
 
 from __future__ import annotations
@@ -25,340 +32,310 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import os
+import time
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Any, Dict, NamedTuple
 
 import numpy as np
 
+ROOT = Path(__file__).resolve().parent.parent
+SEARCH_SPACE_DIR = ROOT / "search_spaces"
+
+SPLIT_SEED = 42
+TRAIN_SPLIT = 0.8
+N_TRIALS = 200
+CV_FOLDS = 10
+
+
 # ---------------------------------------------------------------------------
-# Per-model: (output category, variant directory, model class name shown in
-# JSON, Python factory). The factory takes a params dict and returns a fitted-
-# style sklearn estimator.
+# Models
 # ---------------------------------------------------------------------------
 
-# Note: TSL (1-product) — the ``TSLRegressorOneTensor`` ablation in the paper —
-# is omitted from the runnable set below because its Python package is not
-# publicly released at this time. The precomputed tuning artifacts for that
-# row remain in ``results/interpretable/tsl_1product/`` and are picked up by
-# ``regenerate_summary.py``; only re-tuning from scratch is unavailable here.
+class ModelSpec(NamedTuple):
+    space: str            # search_spaces/<space>.json
+    group: str            # results/<group>/...
+    variant: str          # results/<group>/<variant>/...
+    model_class: str      # results/.../<dataset>/<model_class>/
+    estimator: str        # "module:Class"
+    ctor: Dict[str, Any]  # constructor arguments of every run
 
-CATEGORY_DIR: Dict[str, Tuple[str, str, str]] = {
-    "TSL_R2":        ("interpretable", "tsl_r2",        "TSLRegressor"),
-    "TSL_R10":       ("interpretable", "tsl_r10",       "TSLRegressor"),
-    "SepALS_r2":     ("interpretable", "sepals_r2",     "SeparatedALSRegressor"),
-    "SepALS_r10":    ("interpretable", "sepals_r10",    "SeparatedALSRegressor"),
-    "EBM":           ("interpretable", "others",        "ExplainableBoostingRegressor"),
-    "LGBM_interp":   ("interpretable", "others",        "LGBMRegressor"),
-    "XGB_interp":    ("interpretable", "others",        "XGBRegressor"),
-    "LGBM_bb":       ("blackbox",      "others",        "LGBMRegressor"),
-    "XGB_bb":        ("blackbox",      "others",        "XGBRegressor"),
-    "RF_bb":         ("blackbox",      "others",        "RandomForestRegressor"),
+
+_TSL = "tsl_py.sklearn:TSLRegressor"
+_TSL_ONETENSOR = "tsl_onetensor:TSLOneTensorRegressor"
+_SEPALS = "sepals:SeparatedALSRegressor"
+_EBM = "interpret.glassbox:ExplainableBoostingRegressor"
+_LGBM = "lightgbm:LGBMRegressor"
+_XGB = "xgboost:XGBRegressor"
+_RF = "sklearn.ensemble:RandomForestRegressor"
+
+_TSL_CTOR = {"seed": 42, "verbosity": 0}
+_LGBM_CTOR = {"random_state": 42, "verbose": -1, "n_jobs": 5}
+_XGB_CTOR = {"objective": "reg:squarederror", "verbosity": 0, "random_state": 42, "n_jobs": 5}
+
+MODELS: Dict[str, ModelSpec] = {
+    "TSL_R2":       ModelSpec("tsl_r2",             "interpretable", "tsl_r2",       "TSLRegressor",                 _TSL, _TSL_CTOR),
+    "TSL_R10":      ModelSpec("tsl_r10",            "interpretable", "tsl_r10",      "TSLRegressor",                 _TSL, _TSL_CTOR),
+    "TSL_1product": ModelSpec("tsl_1product",       "interpretable", "tsl_1product", "TSLRegressorOneTensor",        _TSL_ONETENSOR, _TSL_CTOR),
+    "SepALS_r2":    ModelSpec("sepals_r2",          "interpretable", "sepals_r2",    "SeparatedALSRegressor",        _SEPALS, {"random_state": 42, "verbose": False}),
+    "SepALS_r10":   ModelSpec("sepals_r10",         "interpretable", "sepals_r10",   "SeparatedALSRegressor",        _SEPALS, {"random_state": 42, "verbose": False}),
+    "EBM":          ModelSpec("ebm",                "interpretable", "others",       "ExplainableBoostingRegressor", _EBM, {"random_state": 42, "n_jobs": -2}),
+    "LGBM_interp":  ModelSpec("lgbm_interpretable", "interpretable", "others",       "LGBMRegressor",                _LGBM, _LGBM_CTOR),
+    "XGB_interp":   ModelSpec("xgb_interpretable",  "interpretable", "others",       "XGBRegressor",                 _XGB, _XGB_CTOR),
+    "LGBM_bb":      ModelSpec("lgbm_blackbox",      "blackbox",      "others",       "LGBMRegressor",                _LGBM, _LGBM_CTOR),
+    "RF_bb":        ModelSpec("rf_blackbox",        "blackbox",      "others",       "RandomForestRegressor",        _RF, {"random_state": 42, "n_jobs": -1}),
+    "XGB_bb":       ModelSpec("xgb_blackbox",       "blackbox",      "others",       "XGBRegressor",                 _XGB, _XGB_CTOR),
 }
 
 
-def make_estimator(model_key: str, params: dict):
-    """Instantiate the (unfit) sklearn estimator with the given hyperparameters."""
-    if model_key == "EBM":
-        from interpret.glassbox import ExplainableBoostingRegressor
-        return ExplainableBoostingRegressor(random_state=42, **params)
-    if model_key in ("LGBM_interp", "LGBM_bb"):
-        from lightgbm import LGBMRegressor
-        return LGBMRegressor(random_state=42, verbose=-1, **params)
-    if model_key in ("XGB_interp", "XGB_bb"):
-        from xgboost import XGBRegressor
-        return XGBRegressor(random_state=42, verbosity=0, **params)
-    if model_key == "RF_bb":
-        from sklearn.ensemble import RandomForestRegressor
-        return RandomForestRegressor(random_state=42, n_jobs=-1, **params)
-    if model_key in ("TSL_R2", "TSL_R10"):
-        from tsl_py.sklearn import TSLRegressor
-        return TSLRegressor(seed=42, **params)
-    if model_key in ("SepALS_r2", "SepALS_r10"):
-        from sepals import SeparatedALSRegressor
-        return SeparatedALSRegressor(random_state=42, **params)
-    raise ValueError(model_key)
+def import_estimator(path: str):
+    """Resolve ``"module:Class"``."""
+    import importlib
+    module, _, name = path.partition(":")
+    return getattr(importlib.import_module(module), name)
+
+
+def make_estimator(model_key: str, params: dict, estimator: str | None = None):
+    """Unfitted estimator with the runs' constructor arguments and ``params`` applied.
+
+    ``estimator`` (``"module:Class"``) substitutes another implementation that takes
+    the same parameters.
+    """
+    spec = MODELS[model_key]
+    est = import_estimator(estimator or spec.estimator)(**spec.ctor)
+    if params:
+        est.set_params(**params)
+    return est
 
 
 # ---------------------------------------------------------------------------
-# Hyperparameter sampling — paper-aligned. Bounds are inclusive for suggest_int
-# (so the appendix's "[1, 100)" maps to suggest_int(1, 99)).
+# Search spaces
 # ---------------------------------------------------------------------------
 
-def sample_params(model_key: str, trial) -> dict:
-    p: dict = {}
+def load_search_space(model_key: str) -> Dict[str, dict]:
+    """Ordered ``{param: spec}`` from ``search_spaces/<name>.json``."""
+    with open(SEARCH_SPACE_DIR / f"{MODELS[model_key].space}.json") as f:
+        return json.load(f)
 
-    if model_key in ("TSL_R2", "TSL_R10"):
-        p["alpha"]                 = trial.suggest_float("alpha", 1e-6, 1.0, log=True)
-        p["colsample_bytree"]      = trial.suggest_float("colsample_bytree", 0.3, 1.0)
-        p["decay"]                 = trial.suggest_float("decay", 0.2, 1.0)
-        if model_key == "TSL_R2":         p["epochs"] = trial.suggest_int("epochs", 1, 2)
-        elif model_key == "TSL_R10":      p["epochs"] = trial.suggest_int("epochs", 1, 10)
-        p["min_interval_samples"]  = trial.suggest_int("min_interval_samples", 1, 99)
-        p["n_iter"]                = trial.suggest_int("n_iter", 10, 250)
-        p["refinement_strategy"]   = trial.suggest_categorical("refinement_strategy", ["l2", "huber"])
-        p["similarity_threshold"]  = trial.suggest_float("similarity_threshold", 0, 1)
-        p["split_try"]             = trial.suggest_int("split_try", 2, 19)
-        p["update_clamp"]          = trial.suggest_float("update_clamp", 0.5, 35)
-        # Fixed
-        p["n_trees"]               = 200 if model_key != "TSL_R10" else 500
-        p["bagged"]                = True
-        p["split_strategy"]        = "random"
 
-    elif model_key == "EBM":
-        p["learning_rate"]         = trial.suggest_float("learning_rate", 0.005, 0.05, log=True)
-        p["max_bins"]              = trial.suggest_int("max_bins", 64, 256)
-        p["min_samples_leaf"]      = trial.suggest_int("min_samples_leaf", 10, 200)
-        p["max_rounds"]            = trial.suggest_int("max_rounds", 10, 500)
-        p["outer_bags"]            = trial.suggest_int("outer_bags", 4, 20)
-        p["smoothing_rounds"]      = trial.suggest_int("smoothing_rounds", 0, 500)
-        p["interactions"]          = trial.suggest_int("interactions", 0, 20)
-        p["max_interaction_bins"]  = trial.suggest_int("max_interaction_bins", 16, 64)
+def _sepals_penalty_for_basis(basis: str, penalty_kind: str) -> str:
+    # The tent basis takes the multilevel tent penalty; polynomial bases take a
+    # degree penalty (the first valid choice, "degree", when the sample is invalid).
+    if basis == "tent":
+        return "tent_level"
+    if basis in ("monomial", "legendre") and penalty_kind not in ("degree", "degree2"):
+        return "degree"
+    return penalty_kind
 
-    elif model_key in ("XGB_interp", "XGB_bb"):
-        if model_key == "XGB_interp":
-            p["n_estimators"]      = trial.suggest_int("n_estimators", 10, 99)
-            p["max_depth"]         = trial.suggest_int("max_depth", 1, 2)
-            p["subsample"]         = trial.suggest_float("subsample", 0.6, 1.0)
-            p["colsample_bylevel"] = trial.suggest_float("colsample_bylevel", 0.3, 0.9)
-            p["gamma"]             = trial.suggest_float("gamma", 0.01, 100, log=True)
-            p["reg_alpha"]         = trial.suggest_float("reg_alpha", 0.01, 100, log=True)
-            p["reg_lambda"]        = trial.suggest_float("reg_lambda", 0, 1)
+
+def sample_params(trial, space: Dict[str, dict]) -> dict:
+    """Suggest every in-study parameter in file order; return estimator kwargs."""
+    params: dict = {}
+    for name, spec in space.items():
+        kind = spec["type"]
+        if kind == "fixed" and not spec.get("in_study", True):
+            continue
+        qname = spec.get("optuna_name", name)
+        if kind == "int":
+            params[name] = trial.suggest_int(qname, spec["low"], spec["high"])
+        elif kind == "float":
+            params[name] = trial.suggest_float(qname, spec["low"], spec["high"])
+        elif kind == "loguniform":
+            params[name] = trial.suggest_float(qname, spec["low"], spec["high"], log=True)
+        elif kind == "categorical":
+            params[name] = trial.suggest_categorical(qname, spec["choices"])
+        elif kind == "fixed":
+            params[name] = trial.suggest_categorical(qname, [spec["value"]])
         else:
-            p["n_estimators"]      = trial.suggest_int("n_estimators", 100, 999)
-            p["max_depth"]         = trial.suggest_int("max_depth", 3, 9)
-            p["subsample"]         = trial.suggest_float("subsample", 0.5, 1.0)
-            p["colsample_bylevel"] = trial.suggest_float("colsample_bylevel", 0.5, 1.0)
-            p["gamma"]             = trial.suggest_float("gamma", 0.001, 5.0, log=True)
-            p["reg_alpha"]         = trial.suggest_float("reg_alpha", 0.001, 10.0, log=True)
-            p["reg_lambda"]        = trial.suggest_float("reg_lambda", 0, 10.0)
-        p["learning_rate"]         = trial.suggest_float("learning_rate", 0.01, 0.3)
+            raise ValueError(f"unknown search-space type {kind!r} for {name}")
+    if "basis" in params and "penalty_kind" in params:
+        params["penalty_kind"] = _sepals_penalty_for_basis(params["basis"], params["penalty_kind"])
+    return params
 
-    elif model_key in ("LGBM_interp", "LGBM_bb"):
-        if model_key == "LGBM_interp":
-            p["n_estimators"]      = trial.suggest_int("n_estimators", 10, 99)
-            p["num_leaves"]        = trial.suggest_int("num_leaves", 25, 49)
-            p["max_depth"]         = trial.suggest_int("max_depth", 1, 2)
-            p["min_child_samples"] = trial.suggest_int("min_child_samples", 10, 29)
-            p["subsample"]         = trial.suggest_float("subsample", 0.3, 0.8)
-            p["reg_alpha"]         = trial.suggest_float("reg_alpha", 0, 0.5)
-            p["reg_lambda"]        = trial.suggest_float("reg_lambda", 0, 0.5)
-        else:
-            p["n_estimators"]      = trial.suggest_int("n_estimators", 100, 999)
-            p["num_leaves"]        = trial.suggest_int("num_leaves", 31, 126)
-            p["max_depth"]         = trial.suggest_int("max_depth", 3, 9)
-            p["min_child_samples"] = trial.suggest_int("min_child_samples", 5, 29)
-            p["subsample"]         = trial.suggest_float("subsample", 0.5, 1.0)
-            p["reg_alpha"]         = trial.suggest_float("reg_alpha", 0, 10.0)
-            p["reg_lambda"]        = trial.suggest_float("reg_lambda", 0, 10.0)
-        p["learning_rate"]         = trial.suggest_float("learning_rate", 0.01, 0.3)
 
-    elif model_key == "RF_bb":
-        p["n_estimators"]          = trial.suggest_int("n_estimators", 100, 999)
-        p["max_depth"]             = trial.suggest_int("max_depth", 5, 19)
-        p["min_samples_split"]     = trial.suggest_int("min_samples_split", 2, 19)
-        p["min_samples_leaf"]      = trial.suggest_int("min_samples_leaf", 1, 9)
-        p["max_features"]          = trial.suggest_float("max_features", 0.3, 0.8)
+def constructor_params(space: Dict[str, dict]) -> dict:
+    """Constructor arguments that are fixed outside the study."""
+    return {k: s["value"] for k, s in space.items()
+            if s["type"] == "fixed" and not s.get("in_study", True)}
 
-    elif model_key in ("SepALS_r2", "SepALS_r10"):
-        p["rank"]          = trial.suggest_int("rank", 1, 2 if model_key == "SepALS_r2" else 10)
-        p["degree"]        = trial.suggest_int("degree", 2, 10)
-        p["basis"]         = trial.suggest_categorical("basis", ["legendre", "monomial"])
-        p["penalty_kind"]  = trial.suggest_categorical("penalty_kind", ["degree", "degree2"])
-        p["ridge"]         = trial.suggest_float("ridge", 1e-12, 1e-2, log=True)
-        p["smoothness"]    = trial.suggest_float("smoothness", 1e-10, 10.0, log=True)
-        p["max_sweeps"]    = trial.suggest_int("max_sweeps", 10, 100)
-        p["tol"]           = trial.suggest_float("tol", 1e-10, 1e-4, log=True)
-        p["n_init"]        = trial.suggest_int("n_init", 1, 5)
-        p["fit_intercept"] = trial.suggest_categorical("fit_intercept", [True, False])
-        p["refit_scales"]  = True
 
-    else:
-        raise ValueError(model_key)
-    return p
+def best_params_for_refit(study_best_params: dict, space: Dict[str, dict]) -> dict:
+    """Map the study's parameter names onto estimator arguments.
+
+    Values are used as stored: for SepALS the final fit takes the sampled
+    ``penalty_kind`` (the value recorded in ``best_params``) without the basis
+    adjustment applied during the search.
+    """
+    rename = {s["optuna_name"]: k for k, s in space.items() if "optuna_name" in s}
+    return {rename.get(k, k): v for k, v in study_best_params.items()}
 
 
 # ---------------------------------------------------------------------------
-# Dataset loading: minimal version of the cluster-script pipeline.
-# 80/20 train/test, TargetEncoder for categoricals.
+# Data
 # ---------------------------------------------------------------------------
 
 def load_task(task_id: int):
+    """Return ``(dataset_name, X, y)`` for an OpenML task, preprocessed as in the runs."""
     import openml
     import pandas as pd
-    from sklearn.compose import ColumnTransformer
     from category_encoders import TargetEncoder
+    from sklearn.compose import ColumnTransformer
 
     task = openml.tasks.get_task(task_id)
     ds = task.get_dataset()
     X, y, _, _ = ds.get_data(target=ds.default_target_attribute)
-    if not isinstance(X, pd.DataFrame): X = pd.DataFrame(X)
-    if not isinstance(y, pd.Series):    y = pd.Series(y)
+    if not isinstance(X, pd.DataFrame):
+        X = pd.DataFrame(X)
+    if not isinstance(y, pd.Series):
+        y = pd.Series(y)
 
     cats = list(X.select_dtypes(include=["category", "object"]).columns)
     nums = list(X.select_dtypes(include=["number"]).columns)
     bools = list(X.select_dtypes(include=["bool"]).columns)
+
+    if not cats:
+        X = X.copy()
+        for col in bools:
+            X[col] = X[col].astype(int)
+        return ds.name, X.values, y.astype(float).values
+
     transformers = []
-    if nums:  transformers.append(("num", "passthrough", nums))
-    if bools: transformers.append(("bool", "passthrough", bools))
-    if cats:  transformers.append(("cat", TargetEncoder(), cats))
+    if nums:
+        transformers.append(("num", "passthrough", nums))
+    if bools:
+        transformers.append(("bool", "passthrough", bools))
+    transformers.append(("cat", TargetEncoder(), cats))
     X_proc = ColumnTransformer(transformers=transformers).fit_transform(X, y)
-    if hasattr(X_proc, "toarray"): X_proc = X_proc.toarray()
-    y_arr = y.astype(float).values
+    if hasattr(X_proc, "toarray"):
+        X_proc = X_proc.toarray()
+    if np.isnan(X_proc).any():
+        raise ValueError("input contains NaN values after preprocessing")
+    return ds.name, X_proc, y.astype(float).values
 
-    return ds.name, X_proc, y_arr
+
+def outer_split(X, y, seed: int = SPLIT_SEED):
+    """``X_train, X_test, y_train, y_test`` for one outer split."""
+    from sklearn.model_selection import train_test_split
+    # 1.0 - 0.8 rather than 0.2: the test-set size is ceil(test_size * n), and the
+    # two floats round differently for some n.
+    return train_test_split(X, y, test_size=1.0 - TRAIN_SPLIT, random_state=seed)
 
 
 # ---------------------------------------------------------------------------
-# Tuning driver
+# Tuning
 # ---------------------------------------------------------------------------
 
-def _swallow_rust_panics(objective):
-    """Convert Rust panics (BaseException, not Exception) to ValueError so Optuna's
-    catch=(ValueError,) marks the trial failed instead of aborting the study."""
-    def wrapped(trial):
-        try:
-            return objective(trial)
-        except Exception:
-            raise
-        except (KeyboardInterrupt, SystemExit):
-            raise
-        except BaseException as e:
-            raise ValueError(f"wrapped {type(e).__name__}: {e}") from e
-    return wrapped
+def result_dir(output_root: Path, model_key: str, dataset_name: str) -> Path:
+    m = MODELS[model_key]
+    return output_root / m.group / m.variant / dataset_name / m.model_class
 
 
 def run_seed(model_key: str, task_id: int, seed: int, output_root: Path,
-             dataset_name: str, X_proc, y_arr, n_trials: int = 200) -> dict:
-    """Run ONE (model, dataset, seed) outer trial.
-
-    Splits the preprocessed data 80/20 with ``random_state=seed``, runs a full,
-    resumable Optuna study (its own per-seed ``.log``), refits the best config on
-    the train split, evaluates once on the test split, and writes
-    ``run_seed{seed}_{dataset}_{model}.json``. Never deletes any prior file, so an
-    interrupted run resumes: a finished seed skips HPO, a half-done seed resumes
-    mid-search. Returns the written record dict.
-    """
+             dataset_name: str, X, y, n_trials: int = N_TRIALS,
+             cv_n_jobs: int = -1) -> dict:
+    """Tune, refit and score one (model, dataset, split seed); write the run JSON."""
     import optuna
+    from joblib import parallel_backend
     from optuna.storages.journal import JournalFileBackend
-    from sklearn.model_selection import cross_val_score, train_test_split
     from sklearn.metrics import mean_squared_error
+    from sklearn.model_selection import cross_val_score
 
-    category, variant, model_class_name = CATEGORY_DIR[model_key]
-    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    start_timestamp = dt.datetime.now(dt.timezone.utc).isoformat()
+    space = load_search_space(model_key)
+    fixed = constructor_params(space)
+    model_class = MODELS[model_key].model_class
 
-    out_dir = output_root / category / variant / dataset_name / model_class_name
+    out_dir = result_dir(output_root, model_key, dataset_name)
     out_dir.mkdir(parents=True, exist_ok=True)
+    X_tr, X_te, y_tr, y_te = outer_split(X, y, seed)
 
-    X_tr, X_te, y_tr, y_te = train_test_split(
-        X_proc, y_arr, test_size=0.2, random_state=seed)
-
-    log_path = out_dir / f"{dataset_name}_{model_class_name}_seed{seed}.log"
+    log_path = out_dir / f"{dataset_name}_{model_class}_seed{seed}.log"
     storage = optuna.storages.JournalStorage(JournalFileBackend(str(log_path)))
-    sampler = optuna.samplers.TPESampler(seed=seed, multivariate=True, group=True)
     study = optuna.create_study(
-        study_name=f"{model_class_name}_seed{seed}",
+        study_name=f"{model_class}_simple",
         storage=storage,
-        sampler=sampler,
+        sampler=optuna.samplers.TPESampler(seed=seed, multivariate=True, group=True),
         direction="minimize",
         load_if_exists=True,
     )
 
     def objective(trial):
-        params = sample_params(model_key, trial)
-        est = make_estimator(model_key, params)
-        scores = cross_val_score(est, X_tr, y_tr, cv=10, scoring="neg_mean_squared_error",
-                                 n_jobs=-1, error_score="raise")
-        return -float(np.mean(scores))
+        est = make_estimator(model_key, {**fixed, **sample_params(trial, space)})
+        with parallel_backend("threading"):
+            scores = cross_val_score(est, X_tr, y_tr, scoring="neg_mean_squared_error",
+                                     cv=CV_FOLDS, error_score="raise", n_jobs=cv_n_jobs)
+        return -np.mean(scores)
 
     remaining = n_trials - len(study.trials)
+    fit_time = 0.0
     if remaining > 0:
-        start = dt.datetime.now()
-        study.optimize(_swallow_rust_panics(objective), n_trials=remaining,
-                       catch=(ValueError,))
-        print(f"  seed={seed} optimized in {(dt.datetime.now() - start)}", flush=True)
+        t0 = time.time()
+        # A trial whose predictions are NaN/inf raises ValueError and is marked failed.
+        study.optimize(objective, n_trials=remaining, catch=(ValueError,))
+        fit_time = time.time() - t0
 
-    # Refit best on full train, evaluate on this seed's test split.
-    best = study.best_params
-    est = make_estimator(model_key, sample_params_from_best(model_key, best))
+    best_params = best_params_for_refit(dict(study.best_params), space)
+    est = make_estimator(model_key, {**fixed, **best_params})
     est.fit(X_tr, y_tr)
-    pred = est.predict(X_te)
-    test_mse = float(mean_squared_error(y_te, pred))
+    test_mse = float(mean_squared_error(y_te, est.predict(X_te)))
     test_rmse = float(np.sqrt(test_mse))
 
     record = {
         "success": True,
         "dataset": dataset_name,
-        "model": model_class_name,
+        "model": model_class,
         "split_seed": seed,
         "dataset_config": {"type": "openml_task", "task_id": task_id, "name": dataset_name},
         "n_folds": 1,
         "mean_test_rmse": test_rmse,
+        "std_test_rmse": 0.0,
+        "min_test_rmse": test_rmse,
+        "max_test_rmse": test_rmse,
         "results": [{
-            "model": model_class_name,
-            "best_params": best,
+            "model": model_class,
+            "best_params": best_params,
             "fixed_params": {},
-            "best_cv_score": float(study.best_value) if study.best_value is not None else None,
+            "best_cv_score": -float(study.best_value),
             "test_mse": test_mse,
             "test_rmse": test_rmse,
+            "fit_time": fit_time,
             "dataset": dataset_name,
         }],
-        "start_timestamp": None,
+        "start_timestamp": start_timestamp,
         "end_timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
     }
-    out_path = out_dir / f"run_seed{seed}_{dataset_name}_{model_class_name}.json"
+    out_path = out_dir / f"run_seed{seed}_{dataset_name}_{model_class}.json"
     with open(out_path, "w") as f:
         json.dump(record, f, indent=2, default=str)
-    print(f"  wrote {out_path}  (seed={seed}, test RMSE = {test_rmse:.4f})", flush=True)
+    print(f"  wrote {out_path}  (seed={seed}, test RMSE = {test_rmse:.6g})", flush=True)
     return record
 
 
-def tune(model_key: str, task_id: int, output_root: Path, n_trials: int = 200,
-         n_outer_trials: int = 1) -> None:
-    """Local (non-cluster) driver: load the dataset once, then run each outer
-    trial sequentially. For massive parallelism, use the cluster scripts, which
-    dispatch one ``run_seed`` per (model, dataset, seed) as a separate job."""
-    dataset_name, X_proc, y_arr = load_task(task_id)
-    for seed in range(n_outer_trials):
-        run_seed(model_key, task_id, seed, output_root, dataset_name, X_proc, y_arr,
-                 n_trials=n_trials)
+def tune(model_key: str, task_id: int, output_root: Path, n_trials: int = N_TRIALS,
+         split_seeds=(SPLIT_SEED,), cv_n_jobs: int = -1) -> None:
+    """Load the dataset once, then run each split seed in turn."""
+    dataset_name, X, y = load_task(task_id)
+    for seed in split_seeds:
+        run_seed(model_key, task_id, seed, output_root, dataset_name, X, y,
+                 n_trials=n_trials, cv_n_jobs=cv_n_jobs)
 
-
-def sample_params_from_best(model_key: str, best: dict) -> dict:
-    """Re-derive the full params dict (including fixed components like n_trees, basis-conditional
-    penalty_kind for SepALS) from the Optuna-stored best_params."""
-    out = dict(best)
-    if model_key in ("TSL_R2", "TSL_R10"):
-        out["n_trees"]        = 200 if model_key != "TSL_R10" else 500
-        out["bagged"]         = True
-        out["split_strategy"] = "random"
-    elif model_key in ("SepALS_r2", "SepALS_r10"):
-        out["refit_scales"] = True
-    return out
-
-
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
 
 def main() -> None:
-    here = Path(__file__).resolve().parent
-    results_default = here.parent / "results"
-
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--model", required=True, choices=sorted(CATEGORY_DIR))
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--model", required=True, choices=sorted(MODELS))
     p.add_argument("--task-id", type=int, required=True,
-                   help="OpenML task ID (e.g. 361266 for kings_county; see CTR23_DATASETS in regenerate_summary.py)")
-    p.add_argument("--results-root", type=Path, default=results_default)
-    p.add_argument("--n-trials", type=int, default=200,
-                   help="Optuna HPO trials per outer trial (inner search budget).")
-    p.add_argument("--n-outer-trials", type=int, default=1, metavar="N",
-                   help="Number of repeated 80/20 splits. Split seeds are range(N) = [0..N-1]. "
-                        "Full HPO runs per outer trial. N=1 (default) is one tuning session (seed 0).")
+                   help="OpenML task ID (e.g. 361264 for socmob; see CTR23_DATASETS "
+                        "in regenerate_summary.py).")
+    p.add_argument("--results-root", type=Path, default=ROOT / "results")
+    p.add_argument("--n-trials", type=int, default=N_TRIALS)
+    p.add_argument("--split-seeds", type=int, nargs="+", default=[SPLIT_SEED],
+                   help="Outer-split seeds; each seeds both the 80/20 split and the TPE "
+                        "sampler. The recorded runs use 42.")
+    p.add_argument("--cv-n-jobs", type=int, default=-1,
+                   help="Parallel CV folds (threading backend).")
     args = p.parse_args()
-
     tune(args.model, args.task_id, args.results_root, n_trials=args.n_trials,
-         n_outer_trials=args.n_outer_trials)
+         split_seeds=args.split_seeds, cv_n_jobs=args.cv_n_jobs)
 
 
 if __name__ == "__main__":

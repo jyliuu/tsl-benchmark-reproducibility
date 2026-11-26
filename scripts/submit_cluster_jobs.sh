@@ -94,12 +94,13 @@ scan_runs() {
 import json, sys
 from pathlib import Path
 sys.path.insert(0, "scripts")
-from tune import CATEGORY_DIR
+from tune import MODELS
 
 cfg_path, out_root = sys.argv[1], Path(sys.argv[2])
 runs = json.load(open(cfg_path))["runs"]
 for rid, r in enumerate(runs):
-    cat, var, mc = CATEGORY_DIR[r["model"]]
+    m = MODELS[r["model"]]
+    cat, var, mc = m.group, m.variant, m.model_class
     ds = r["dataset_name"]
     leaf = out_root / cat / var / ds / mc
     result = leaf / f"run_seed{r['seed']}_{ds}_{mc}.json"
@@ -116,10 +117,11 @@ log_path_for_run() {
     $PYTHON - "$ABS_CONFIG" "$run_id" <<'PY'
 import json, sys
 sys.path.insert(0, "scripts")
-from tune import CATEGORY_DIR
+from tune import MODELS
 cfg, run_id = sys.argv[1], int(sys.argv[2])
 r = json.load(open(cfg))["runs"][run_id]
-cat, var, mc = CATEGORY_DIR[r["model"]]
+m = MODELS[r["model"]]
+cat, var, mc = m.group, m.variant, m.model_class
 ds = r["dataset_name"]
 print(f"{cat}/{var}/{ds}/{mc}/{ds}_{mc}_seed{r['seed']}.log")
 PY
@@ -217,6 +219,6 @@ cp "$ABS_CONFIG" "$ABS_OUTPUT/$(basename "$ABS_CONFIG")"
 submit_array "0-$ARRAY_LIMIT"
 
 # Example end-to-end (run from the repo root):
-#   python scripts/generate_cluster_config.py --n-outer-trials 5 --output cluster_config.json
+#   python scripts/generate_cluster_config.py --output cluster_config.json
 #   CPUS=8 MEM=32G PARTITION=batch bash scripts/submit_cluster_jobs.sh cluster_config.json results
 #   python scripts/regenerate_summary.py --results-dir results

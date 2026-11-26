@@ -1,0 +1,22 @@
+{
+  "alpha": {"type": "loguniform", "low": 1e-06, "high": 1.0},
+  "decay": {"type": "float", "low": 0.2, "high": 1.0},
+  "epochs": {"type": "int", "low": 1, "high": 2},
+  "min_interval_samples": {"type": "int", "low": 1, "high": 99},
+  "n_iter": {"type": "int", "low": 10, "high": 250},
+  "refinement_strategy": {"type": "categorical", "choices": ["l2", "huber"]},
+  "similarity_threshold": {"type": "float", "low": 0.0, "high": 1.0},
+  "update_clamp": {"type": "float", "low": 0.5, "high": 35.0},
+  "bagged": {"type": "fixed", "value": true},
+  "complexity_penalty": {"type": "fixed", "value": 0},
+  "min_split_loss": {"type": "fixed", "value": 0},
+  "n_trees": {"type": "fixed", "value": 200},
+  "prior_sample_size": {"type": "fixed", "value": 0},
+  "split_strategy": {"type": "fixed", "value": "random"},
+  "tilt_rho": {"type": "fixed", "value": 0},
+  "tilt_tau": {"type": "fixed", "value": 0},
+  "split_try": {"type": "int", "low": 2, "high": 19},
+  "colsample_bytree": {"type": "float", "low": 0.3, "high": 1.0},
+  "seed": {"type": "fixed", "value": 42, "in_study": false},
+  "verbosity": {"type": "fixed", "value": 0, "in_study": false}
+}
