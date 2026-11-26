@@ -1,0 +1,117 @@
+{
+  "_description": "Hyperparameters of the shipped synthetic masked-interaction models (models/). refit.py reads this file. 'training_data' is the call to dgp.make_dataset that produced each model's training sample.",
+  "tsl": {
+    "params": {
+      "epochs": 2,
+      "n_trees": 200,
+      "n_iter": 171,
+      "decay": 0.6923819240391111,
+      "split_try": 18,
+      "colsample_bytree": 0.4767771889283283,
+      "alpha": 1.3730435545891858e-06,
+      "min_interval_samples": 2,
+      "refinement_strategy": "l2",
+      "similarity_threshold": 0.7427312436119023,
+      "update_clamp": 24.10771627160395,
+      "bagged": true,
+      "split_strategy": "random",
+      "complexity_penalty": 0.0,
+      "min_split_loss": 0.0,
+      "prior_sample_size": 0.0,
+      "tilt_tau": 0.0,
+      "tilt_rho": 0.0,
+      "seed": 42
+    },
+    "training_data": {
+      "n": 100000,
+      "seed": 42,
+      "noise_std": 0.25,
+      "std_x1": 1.0,
+      "std_x2": 1.5,
+      "std_x3": 0.8
+    },
+    "model_file": "models/tsl_model.bin",
+    "source": "Best trial of the TSL (R <= 2) Optuna study; the configuration of models/tsl_model.bin (2 stages of 200 bagged grids)."
+  },
+  "ebm": {
+    "params": {
+      "learning_rate": 0.04417750536449356,
+      "max_bins": 89,
+      "min_samples_leaf": 75,
+      "max_rounds": 499,
+      "outer_bags": 8,
+      "smoothing_rounds": 382,
+      "interactions": 2,
+      "max_interaction_bins": 58,
+      "random_state": 42
+    },
+    "training_data": {
+      "n": 100000,
+      "seed": 42,
+      "noise_std": 0.25,
+      "std_x1": 1.0,
+      "std_x2": 1.5,
+      "std_x3": 0.8
+    },
+    "model_file": "models/ebm_model.pkl",
+    "source": "Parameters of models/ebm_model.pkl (get_params(); all others are interpret defaults), fit on the training sample as a pandas DataFrame with columns x1, x2, x3."
+  },
+  "xgboost": {
+    "params": {
+      "n_estimators": 93,
+      "max_depth": 2,
+      "learning_rate": 0.28999396186229287,
+      "subsample": 0.9901041619170932,
+      "colsample_bylevel": 0.7204558176196465,
+      "gamma": 0.18722567117550645,
+      "reg_alpha": 92.1202989000507,
+      "reg_lambda": 0.37306898227373875,
+      "tree_method": "hist",
+      "random_state": 42
+    },
+    "training_data": {
+      "n": 100000,
+      "seed": 42,
+      "noise_std": 0.25,
+      "std_x1": 1.0,
+      "std_x2": 1.5,
+      "std_x3": 0.8
+    },
+    "model_file": "models/xgb_model.json",
+    "source": "Best trial of the XGBoost Optuna study; the configuration of models/xgb_model.json (93 trees of depth 2), fit with xgboost 2.1.3."
+  },
+  "sepals": {
+    "params": {
+      "rank": 1,
+      "degree": 2,
+      "basis": "monomial",
+      "ridge": 1.3857250469591182e-11,
+      "smoothness": 0.00971741164528162,
+      "penalty_kind": "degree",
+      "max_sweeps": 75,
+      "tol": 1.1880998290479643e-07,
+      "n_init": 4,
+      "refit_scales": true,
+      "fit_intercept": false,
+      "random_state": 42
+    },
+    "training_data": {
+      "n": 10000,
+      "seed": 42,
+      "noise_std": 0.25,
+      "std_x1": 1.0,
+      "std_x2": 2.0,
+      "std_x3": 3.0
+    },
+    "test_data": {
+      "n": 50000,
+      "seed": 43,
+      "noise_std": 0.25,
+      "std_x1": 1.0,
+      "std_x2": 2.0,
+      "std_x3": 3.0
+    },
+    "model_file": "models/sepals_model.joblib",
+    "source": "From models/sepals_metadata.json, written by the tuning run (Optuna TPE, 200 trials, 10-fold CV, seed 42): CV MSE 0.07143, train RMSE 0.2513, test RMSE 0.2612."
+  }
+}
