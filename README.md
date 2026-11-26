@@ -1,8 +1,9 @@
 # Reproducibility package: Beyond Additive Decompositions (ICML 2026)
 
 Code, data, fitted models and raw tuning artifacts that reproduce every table
-and figure of *Beyond Additive Decompositions: Interpretability through
-Separability* (Liu and Hiabu, ICML 2026). The TSL implementation itself is
+and figure of *Beyond Additive Decompositions: Interpretability Through
+Separability* (Liu and Hiabu, ICML 2026,
+[PMLR 306](https://proceedings.mlr.press/v306/liu26aw.html)). The TSL implementation itself is
 developed at [github.com/jyliuu/TSL](https://github.com/jyliuu/TSL); this
 package pins the commit that produced the paper's results.
 
@@ -180,3 +181,21 @@ interpreter are set through the environment variables `CPUS`, `MEM`, `TIME`,
 - [synthetic/README.md](synthetic/README.md): the masked-interaction study
   (TSL, EBM, XGBoost, SepALS; figures, tuning, refit) and the bimodal-backbone
   example.
+
+## Citation
+
+```bibtex
+@InProceedings{pmlr-v306-liu26aw,
+  title     = {Beyond Additive Decompositions: Interpretability Through Separability},
+  author    = {Liu, Jinyang and Hiabu, Munir},
+  booktitle = {Proceedings of the 43rd International Conference on Machine Learning},
+  pages     = {76490--76537},
+  year      = {2026},
+  editor    = {Zhang, Tong and Dudik, Miroslav and Jaggi, Martin and Agarwal, Alekh and Li, Sharon and Schuurmans, Dale and Zhu, Jerry and Berkenkamp, Felix and Dong, Hanze and Bietti, Alberto},
+  volume    = {306},
+  series    = {Proceedings of Machine Learning Research},
+  month     = {06--11 Jul},
+  publisher = {PMLR},
+  url       = {https://proceedings.mlr.press/v306/liu26aw.html}
+}
+```
