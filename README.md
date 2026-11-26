@@ -1,175 +1,182 @@
-# TSL Benchmark Reproducibility
+# Reproducibility package: Beyond Additive Decompositions (ICML 2026)
 
-This bundle contains the raw hyperparameter-tuning artifacts and the scripts
-used to produce the full benchmark table in the appendix of the TSL paper
-(OpenML CTR 23 suite, 27 regression datasets, 11 model variants).
+Code, data, fitted models and raw tuning artifacts that reproduce every table
+and figure of *Beyond Additive Decompositions: Interpretability through
+Separability* (Liu and Hiabu, ICML 2026). The TSL implementation itself is
+developed at [github.com/jyliuu/TSL](https://github.com/jyliuu/TSL); this
+package pins the commit that produced the paper's results.
 
-```
-tsl-benchmark-reproducibility/
-├── README.md                              this file
-├── requirements.txt                       pip-installable deps
-├── summary_interpretable_vs_blackbox.txt  regenerated full benchmark table
-├── results/                               raw tuning artifacts (see "Results layout")
-│   ├── interpretable/
-│   │   ├── tsl_r2/         <dataset>/TSLRegressor/...
-│   │   ├── tsl_r10/        <dataset>/TSLRegressor/...
-│   │   ├── tsl_1product/   <dataset>/TSLRegressorOneTensor/...
-│   │   ├── sepals_r2/      <dataset>/SeparatedALSRegressor/...
-│   │   ├── sepals_r10/     <dataset>/SeparatedALSRegressor/...
-│   │   └── others/         <dataset>/{ExplainableBoostingRegressor,LGBMRegressor,XGBRegressor}/...
-│   └── blackbox/
-│       └── others/         <dataset>/{LGBMRegressor,RandomForestRegressor,XGBRegressor}/...
-└── scripts/
-    ├── regenerate_summary.py              rebuild the table from results/
-    ├── tune.py                            tune one (dataset, model) cell (all seeds)
-    ├── tune_all.sh                        local loop of tune.py over the 27 × 11 grid
-    ├── generate_cluster_config.py         enumerate (model, dataset, seed) runs → config
-    ├── run_cluster_experiment.py          run one (model, dataset, seed) from a config
-    └── submit_cluster_jobs.sh             SLURM array submit + resume/requeue
-```
+## Paper results
 
-## What's inside `results/`
+| Paper | What reproduces it | Output |
+|---|---|---|
+| Tables 1 and 11 (benchmark RMSE) | `python scripts/make_tables.py` | `tables/table1.tex`, `tables/table11.tex` (+ `.md`) |
+| Tables 2–10 (search spaces) | `search_spaces/*.json` | read by `scripts/tune.py` |
+| Benchmark tuning (one cell / all cells) | `python scripts/tune.py`, `bash scripts/tune_all.sh`, cluster scripts | `results/` layout |
+| A benchmark model from its best parameters | `python scripts/refit_cell.py` | test RMSE of the refit model |
+| Figs. 1, 2, 5–8 (California Housing) | `python case_studies/make_figures.py` | `case_studies/figures/` ([case_studies/README.md](case_studies/README.md)) |
+| Figs. 9, 10 (Bike Sharing) | `python case_studies/make_figures.py` | `case_studies/figures/` |
+| Figs. 3, 11, 12 (masked interaction) | `python synthetic/masked_interaction/make_figures.py` | `synthetic/masked_interaction/figures/` ([README](synthetic/masked_interaction/README.md)) |
+| Fig. 13 and the SepALS numbers (App. I.3) | `python synthetic/masked_interaction/make_figure_sepals.py` | same directory |
+| Fig. 14 (bimodal bagged backbones, App. I.4) | `python synthetic/bimodal/bimodal.py` | `synthetic/bimodal/figures/` |
 
-Each `<dataset>/<ModelClass>/` directory contains, **per outer-split seed**:
+Fig. 4 is a schematic of the fitting pipeline and has no data behind it.
 
-- `run_seed<seed>_<dataset>_<ModelClass>.json` — best-trial summary for that
-  seed's 80/20 split: `test_mse` / `test_rmse` on the held-out test split,
-  `best_params`, `split_seed`, dataset metadata. With repeated splits there is
-  one such file per seed (`run_seed0_…`, `run_seed1_…`, …).
-- `<dataset>_<ModelClass>_seed<seed>.log` — Optuna JournalStorage log (JSONL)
-  for that seed; contains every trial's sampled parameters, value, and state.
-  Re-openable with `optuna.storages.JournalStorage(JournalFileBackend(path))`
-  for full replay or trial-level analysis.
+The figure scripts load the fitted models shipped in the repository, so all
+figures regenerate in a few minutes. The README in each directory lists the
+commands for every figure and number, where each model comes from, and how to
+refit it.
 
-(Older single-split bundles may instead contain `run_<id>_…json` /
-`<dataset>_<ModelClass>.log`; `regenerate_summary.py` reads both layouts.)
-
-Excluded from the bundle (regeneratable from `best_params`):
-
-- `*_best.bin` — pickled fitted models (~536 MB total)
-- `*_best.sqlite` — TSL visualization databases (~52 GB total)
-- The Rust core / Python bindings for TSL and SepALS — distributed separately.
-
-## Reproduce the summary table
-
-No external packages required for this step (Python ≥ 3.10 stdlib only):
+## Setup
 
 ```bash
-python scripts/regenerate_summary.py
+bash environment/setup.sh          # Python 3.13 virtual environment .venv-bench
+source .venv-bench/bin/activate
 ```
 
-This walks `results/`, aggregates the test RMSE per `(dataset, model)`, and
-writes `summary_interpretable_vs_blackbox.txt` — the table that the appendix's
-full-benchmark figure is derived from.
+`requirements.txt` pins every package: TSL at commit
+[`7a4e1e6`](https://github.com/jyliuu/TSL/tree/7a4e1e6af85d496952ba695aec0a387b249ebd68)
+(`tsl_py`), SepALS at
+[`2ce99ed`](https://github.com/jyliuu/sepals/tree/2ce99ed722766500b2e4b66ecbd620f278699140),
+the TSL (1-product) package from `vendor/tsl-onetensor`, and the library
+versions of the baselines. The Rust extensions build from source and need a
+Rust toolchain, a C compiler and OpenBLAS; see
+[environment/README.md](environment/README.md).
 
-When a cell has results from multiple outer-split seeds it is reported as
-`mean ± SE`, where `SE = std(test_MSEs) / sqrt(n_seeds)` (standard error of the
-mean MSE across seeds). A single-seed cell shows the bare RMSE.
+The paper's figures were drawn with matplotlib 3.10.0, the pinned version. The
+benchmark ran on Linux x86_64; XGBoost and random forests draw their random
+subsamples through the C++ standard library, so refit them on Linux to get the
+recorded numbers.
 
-## Re-run the tuning sweep
+## Layout
 
-> **Note.** The Python package backing the TSL (1-product) ablation
-> (`TSLRegressorOneTensor`, i.e.\ the `TSL_1product` model key) is not
-> publicly released at this time. `tune.py` and `tune_all.sh` therefore
-> exclude it from the runnable model set. The precomputed tuning artifacts
-> for that row are still shipped in `results/interpretable/tsl_1product/`
-> and are picked up by `regenerate_summary.py`, so the regenerated summary
-> table includes its column — only re-tuning that one variant from scratch
-> is unavailable here.
-
-This re-tunes from scratch (or resumes a partially-complete Optuna study).
-
-1. Install dependencies:
-
-    ```bash
-    pip install -r requirements.txt
-    ```
-
-2. Tune one `(model, dataset)` cell:
-
-    ```bash
-    python scripts/tune.py --model XGB_bb --task-id 361266   # kings_county, XGB black-box
-    ```
-
-3. Or the entire 27 × 11 grid:
-
-    ```bash
-    bash scripts/tune_all.sh                # all 11 models × 27 datasets
-    bash scripts/tune_all.sh XGB_bb         # one model across all 27 datasets
-    ```
-
-Each invocation, for every outer-split seed `0 … N-1` (where `N` =
-`--n-outer-trials`, default 1):
-- Loads the OpenML task, applies an 80/20 train/test split with `random_state=seed`.
-- Builds the paper-aligned search space inline in `tune.py`.
-- Runs Optuna TPE for 200 trials, minimising mean squared error under 10-fold CV on the training split.
-- Refits the best configuration on the full training split and evaluates once on the test split.
-- Writes `run_seed<seed>_*.json` + the per-seed Optuna `.log` in the structure shown above.
-
-Because Optuna persists to disk via `JournalStorage`, an interrupted run picks
-up exactly where it left off on the next invocation — per seed. Result files are
-never deleted, so finished seeds are kept and only outstanding work resumes.
-
-### Repeated random splits (recommended)
-
-A single 80/20 split is a noisy estimate. To repeat the outer split and obtain
-`mean ± SE`, set the number of outer trials (seeds become `0 … N-1`):
-
-```bash
-N_OUTER_TRIALS=5 bash scripts/tune_all.sh            # local, sequential
+```
+.
+├── README.md
+├── requirements.txt                 pinned dependencies
+├── environment/                     system requirements and setup script
+├── summary_interpretable_vs_blackbox.txt   full benchmark summary (regenerate_summary.py)
+├── results/                         raw benchmark artifacts: one directory per (model column, dataset)
+├── search_spaces/                   hyperparameter space of every model column (Tables 2–10)
+├── tables/                          Tables 1 and 11 built from results/
+├── scripts/
+│   ├── make_tables.py               Tables 1 and 11 from results/
+│   ├── regenerate_summary.py        summary_interpretable_vs_blackbox.txt from results/
+│   ├── tune.py                      tune one (model, dataset) cell
+│   ├── tune_all.sh                  tune.py over the 11 × 27 grid
+│   ├── refit_cell.py                refit one recorded cell from its best parameters
+│   ├── generate_cluster_config.py   one SLURM array task per (model, dataset, seed)
+│   ├── run_cluster_experiment.py
+│   └── submit_cluster_jobs.sh
+├── case_studies/                    California Housing and Bike Sharing: data, models, figure scripts
+├── synthetic/                       masked interaction (with SepALS) and bimodal backbones
+└── vendor/tsl-onetensor/            TSL (1-product) package (tsl_onetensor.TSLOneTensorRegressor)
 ```
 
-### Cluster execution (massively parallel)
+## Benchmark
 
-Each `(model, dataset, seed)` triple is an independent job, dispatched as one
-task of a SLURM **array job**. Three steps:
+### Protocol
+
+Every recorded cell in `results/` follows the same protocol, which
+`scripts/tune.py` implements:
+
+1. Load the OpenML task's dataset with its default target. Categorical columns
+   are encoded with `category_encoders.TargetEncoder` (default settings).
+2. One outer split, `train_test_split(X, y, test_size=1.0 - 0.8, random_state=42)`.
+3. Optuna `TPESampler(seed=42, multivariate=True, group=True)`, 200 trials,
+   minimising the 10-fold cross-validated MSE on the training split, over the
+   space in `search_spaces/<column>.json`.
+4. Refit the best configuration on the training split; report the test RMSE.
+
+The 27 datasets are the CTR 23 tasks with n × p ≤ 480,000 except Moneyball;
+their OpenML task IDs are listed in `scripts/tune_all.sh`.
+
+### Model columns
+
+| `--model` | Paper column | Estimator | `results/` directory |
+|---|---|---|---|
+| `EBM` | EBM | `interpret.glassbox.ExplainableBoostingRegressor` | `interpretable/others/<ds>/ExplainableBoostingRegressor` |
+| `LGBM_interp` | LGBM (interpretable) | `lightgbm.LGBMRegressor` | `interpretable/others/<ds>/LGBMRegressor` |
+| `XGB_interp` | XGB (interpretable) | `xgboost.XGBRegressor` | `interpretable/others/<ds>/XGBRegressor` |
+| `SepALS_r2` | SepALS (r ≤ 2) | `sepals.SeparatedALSRegressor` | `interpretable/sepals_r2/<ds>/SeparatedALSRegressor` |
+| `SepALS_r10` | SepALS (r ≤ 10) | `sepals.SeparatedALSRegressor` | `interpretable/sepals_r10/<ds>/SeparatedALSRegressor` |
+| `TSL_1product` | TSL (1-product) | `tsl_onetensor.TSLOneTensorRegressor` | `interpretable/tsl_1product/<ds>/TSLRegressorOneTensor` |
+| `TSL_R2` | TSL (R ≤ 2) | `tsl_py.sklearn.TSLRegressor` | `interpretable/tsl_r2/<ds>/TSLRegressor` |
+| `TSL_R10` | TSL (R ≤ 10) | `tsl_py.sklearn.TSLRegressor` | `interpretable/tsl_r10/<ds>/TSLRegressor` |
+| `LGBM_bb` | LGBM (black-box) | `lightgbm.LGBMRegressor` | `blackbox/others/<ds>/LGBMRegressor` |
+| `RF_bb` | RF (black-box) | `sklearn.ensemble.RandomForestRegressor` | `blackbox/others/<ds>/RandomForestRegressor` |
+| `XGB_bb` | XGB (black-box) | `xgboost.XGBRegressor` | `blackbox/others/<ds>/XGBRegressor` |
+
+`TSLRegressorOneTensor` is the class name under which the 1-product runs were
+recorded; the vendored package provides it as `TSLOneTensorRegressor`.
+
+### Contents of `results/`
+
+Each `<dataset>/<ModelClass>/` directory holds
+
+- `run_<id>_<dataset>_<ModelClass>.json`: the best trial of the study and the
+  refit on the training split: `best_params`, `best_cv_score`, `test_mse`,
+  `test_rmse`, the OpenML task, timestamps;
+- `<dataset>_<ModelClass>.log`: the Optuna JournalStorage log (JSONL) with every
+  trial's parameters, value and state. Open it with
+  `optuna.storages.JournalStorage(optuna.storages.journal.JournalFileBackend(path))`.
+
+Runs made with `tune.py` write `run_seed<seed>_…json` and
+`<dataset>_<ModelClass>_seed<seed>.log`; `regenerate_summary.py` and
+`make_tables.py` read both layouts. Fitted benchmark models are not shipped;
+`refit_cell.py` rebuilds any of them from `best_params`.
+
+### Regenerate the tables
 
 ```bash
-# 1. Enumerate every run into a flat config (one entry per model × dataset × seed).
-python scripts/generate_cluster_config.py --n-outer-trials 5 --output cluster_config.json
+python scripts/make_tables.py          # tables/ (standard library only)
+python scripts/regenerate_summary.py   # summary_interpretable_vs_blackbox.txt, all 35 CTR 23 datasets
+```
 
-# 2. Submit the array; $SLURM_ARRAY_TASK_ID indexes directly into config["runs"].
-#    Resources are env-overridable; PARTITION/ACCOUNT emit their #SBATCH line only if set.
-#    MAX_CONCURRENT caps simultaneously running tasks (appends %N to the array spec).
+### Refit a benchmark model
+
+```bash
+python scripts/refit_cell.py --group interpretable/tsl_r2 --dataset socmob
+python scripts/refit_cell.py --group blackbox/others --dataset socmob --model XGBRegressor
+```
+
+`refit_cell.py` fits the recorded best configuration on the training split and
+prints its test RMSE next to the recorded one.
+
+### Rerun the tuning
+
+```bash
+python scripts/tune.py --model TSL_R2 --task-id 361264      # socmob
+bash scripts/tune_all.sh                                    # all 11 columns × 27 datasets
+bash scripts/tune_all.sh XGB_bb                             # one column
+```
+
+A study resumes from its journal log, and finished result files are kept.
+`--split-seeds 42 0 1 2` (or `SPLIT_SEEDS="42 0 1 2"` for `tune_all.sh`) tunes
+on several outer splits; `regenerate_summary.py` then reports `mean ± SE`
+over the seeds, with `SE = std(test MSE) / sqrt(n_seeds)`.
+
+On a SLURM cluster, each (model, dataset, seed) is one array task:
+
+```bash
+python scripts/generate_cluster_config.py --split-seeds 42 --output cluster_config.json
 CPUS=8 MEM=32G TIME=24:00:00 PARTITION=batch MAX_CONCURRENT=64 \
   bash scripts/submit_cluster_jobs.sh cluster_config.json results
-
-# 3. Rebuild the table (mean ± SE across seeds).
 python scripts/regenerate_summary.py --results-dir results
 ```
 
-Jobs are submitted with `--requeue` and `--open-mode=append`, so a preempted
-task is automatically requeued and resumes from its own per-seed Optuna `.log`
-(only an in-flight trial is redone). For very large sweeps, mind your cluster's
-`MaxArraySize` (`scontrol show config | grep MaxArraySize`) and submit in
-index-range chunks via the optional 3rd argument, e.g.
-`bash scripts/submit_cluster_jobs.sh cluster_config.json results 0-999`.
+Without `--models` / `--task-ids`, `generate_cluster_config.py` enumerates all
+models and all 35 CTR 23 datasets. Jobs are submitted with `--requeue`; a
+preempted task resumes from its own journal log, and rerunning the submit
+command resubmits only runs without a result file. Resources and the Python
+interpreter are set through the environment variables `CPUS`, `MEM`, `TIME`,
+`PARTITION`, `ACCOUNT` and `PYTHON`.
 
-Re-running step 2 against an existing `results/` directory **resumes**: it
-resubmits only runs without a result JSON (timed-out / OOM-killed / failed /
-never-started — the SLURM logs are parsed to report which), and each requeued
-job continues from its own per-seed Optuna `.log`. The submit script is generic
-SLURM (no site-specific container, partition, or environment baked in); set
-`PYTHON`, `CPUS`, `MEM`, `TIME`, `PARTITION`, `ACCOUNT` as needed.
+## Case studies and synthetic experiments
 
-## Model keys (CLI ↔ paper table column)
-
-| CLI `--model` | Paper column                          | Group         |
-|---------------|---------------------------------------|---------------|
-| `EBM`         | ExplainableBoostingRegressor          | Interpretable |
-| `LGBM_interp` | LGBM                                  | Interpretable |
-| `XGB_interp`  | XGB                                   | Interpretable |
-| `SepALS_r2`   | SepALS (r ≤ 2)                        | Interpretable |
-| `SepALS_r10`  | SepALS (r ≤ 10)                       | Interpretable |
-| `TSL_1product`| TSL (1-product)                       | Interpretable |
-| `TSL_R2`      | TSL (R ≤ 2)                           | Interpretable |
-| `TSL_R10`     | TSL (R ≤ 10)                          | Interpretable |
-| `LGBM_bb`     | LGBM                                  | Black-box     |
-| `RF_bb`       | RandomForestRegressor                 | Black-box     |
-| `XGB_bb`      | XGB                                   | Black-box     |
-
-## Dataset task IDs
-
-The 27 OpenML CTR 23 task IDs used in the paper benchmark are listed in
-`scripts/tune_all.sh`. The full 35-suite metadata (name, n, p) is embedded in
-`scripts/regenerate_summary.py` (`CTR23_DATASETS`).
+- [case_studies/README.md](case_studies/README.md): California Housing and
+  Bike Sharing figures, where each shipped model comes from, and TSL refits
+  from recorded hyperparameters.
+- [synthetic/README.md](synthetic/README.md): the masked-interaction study
+  (TSL, EBM, XGBoost, SepALS; figures, tuning, refit) and the bimodal-backbone
+  example.
